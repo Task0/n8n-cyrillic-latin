@@ -1,0 +1,165 @@
+{
+  "name": "Cyrillic-to-Latin Transliteration Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cyrillic-to-latin",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Webhook - Receive Text",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "cyrillic-to-latin"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nconst text = body.text ?? '';\nconst context = body.context ?? 'general';\n\n// Bosnian/Serbian/Croatian Cyrillic to Latin mapping\nconst map = {\n  'А':'A','Б':'B','В':'V','Г':'G','Д':'D','Ђ':'Đ','Е':'E','Ж':'Ž','З':'Z','И':'I',\n  'Ј':'J','К':'K','Л':'L','Љ':'Lj','М':'M','Н':'N','Њ':'Nj','О':'O','П':'P','Р':'R',\n  'С':'S','Т':'T','Ћ':'Ć','У':'U','Ф':'F','Х':'H','Ц':'C','Ч':'Č','Џ':'Dž','Ш':'Š',\n  'а':'a','б':'b','в':'v','г':'g','д':'d','ђ':'đ','е':'e','ж':'ž','з':'z','и':'i',\n  'ј':'j','к':'k','л':'l','љ':'lj','м':'m','н':'n','њ':'nj','о':'o','п':'p','р':'r',\n  'с':'s','т':'t','ћ':'ć','у':'u','ф':'f','х':'h','ц':'c','ч':'č','џ':'dž','ш':'š'\n};\n\nconst transliterated = text.split('').map(c => map[c] ?? c).join('');\n\nconst hasCyrillic = /[\\u0400-\\u04FF]/.test(text);\n\nreturn [{\n  json: {\n    model: 'qwen2.5:14b',\n    messages: [{\n      role: 'user',\n      content: `You are a linguistic quality checker for Bosnian/Serbian/Croatian transliteration.\\n\\nOriginal text: ${text}\\nTransliterated text: ${transliterated}\\nContext: ${context}\\nContained Cyrillic: ${hasCyrillic}\\n\\nReview the transliteration for accuracy. If it looks correct, return it as-is. If there are obvious errors (e.g., proper nouns, special cases), provide a corrected version.\\n\\nRespond ONLY with JSON:\\n{\\n  \"original\": \"the original text\",\\n  \"transliterated\": \"the corrected Latin text\",\\n  \"had_cyrillic\": true or false,\\n  \"corrections_made\": true or false,\\n  \"notes\": \"any notes about corrections or empty string\"\\n}`\n    }],\n    stream: false,\n    _passthrough: { original: text, js_transliterated: transliterated, had_cyrillic: hasCyrillic }\n  }\n}];"
+      },
+      "id": "build-req",
+      "name": "Transliterate and Build Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst passthrough = item._passthrough;\n// Build clean Ollama body without _passthrough\nreturn [{\n  json: {\n    model: item.model,\n    messages: item.messages,\n    stream: item.stream\n  }\n}];"
+      },
+      "id": "strip-passthrough",
+      "name": "Strip Passthrough Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        750,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/chat",
+        "sendBody": true,
+        "contentType": "json",
+        "options": {},
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "ollama-call",
+      "name": "Ollama - Verify Transliteration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst content = response.message?.content ?? '';\nlet result;\ntry {\n  const match = content.match(/\\{[\\s\\S]*\\}/);\n  result = match ? JSON.parse(match[0]) : null;\n} catch(e) {\n  result = null;\n}\n\nconst buildNode = $('Transliterate and Build Request').first().json;\nconst passthrough = buildNode._passthrough ?? {};\n\nreturn [{\n  json: {\n    original: result?.original ?? passthrough.original ?? '',\n    transliterated: result?.transliterated ?? passthrough.js_transliterated ?? '',\n    had_cyrillic: result?.had_cyrillic ?? passthrough.had_cyrillic ?? false,\n    corrections_made: result?.corrections_made ?? false,\n    notes: result?.notes ?? ''\n  }\n}];"
+      },
+      "id": "parse-result",
+      "name": "Parse Transliteration Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Receive Text": {
+      "main": [
+        [
+          {
+            "node": "Transliterate and Build Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transliterate and Build Request": {
+      "main": [
+        [
+          {
+            "node": "Strip Passthrough Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Strip Passthrough Data": {
+      "main": [
+        [
+          {
+            "node": "Ollama - Verify Transliteration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama - Verify Transliteration": {
+      "main": [
+        [
+          {
+            "node": "Parse Transliteration Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Transliteration Result": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "text-processing"
+    },
+    {
+      "name": "llm"
+    },
+    {
+      "name": "demo"
+    }
+  ]
+}
